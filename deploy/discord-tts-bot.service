@@ -1,0 +1,17 @@
+[Unit]
+Description=Discord TTS Bot
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=jared
+Group=jared
+WorkingDirectory=/home/jared/projects/kv26
+Environment=PATH=/home/jared/.nvm/versions/node/v25.9.0/bin:/home/jared/projects/kv26/node_modules/.bin:/home/jared/projects/kv26/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/home/jared/.nvm/versions/node/v25.9.0/bin/node /home/jared/projects/kv26/src/index.js
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
