@@ -7,6 +7,7 @@ import {
   Client,
   Events,
   GatewayIntentBits,
+  MessageFlags,
   PermissionFlagsBits,
   SlashCommandBuilder,
 } from "discord.js";
@@ -21,7 +22,12 @@ import {
   VoiceConnectionStatus,
 } from "@discordjs/voice";
 
-import { createFileResource, createProbeResource, playResource } from "./audio.js";
+import {
+  convertToOggOpus,
+  createOggOpusResource,
+  generateProbeTone,
+  playResource,
+} from "./audio.js";
 import { sanitizeMessageText, sanitizeSpeakerHandle } from "./sanitizer.js";
 import { synthesize } from "./tts.js";
 
@@ -81,6 +87,9 @@ export function createBot(settings) {
     if (client.user === null || newState.member?.id !== client.user.id) {
       return;
     }
+    console.log(
+      `Bot voice state in guild ${newState.guild.id}: ${oldState.channelId ?? "none"} -> ${newState.channelId ?? "none"}`,
+    );
     if (oldState.channelId !== null && newState.channelId === null) {
       await closeState(newState.guild.id, { disconnect: false });
     }
@@ -91,24 +100,29 @@ export function createBot(settings) {
       return;
     }
 
-    if (interaction.commandName === "summon") {
-      await handleSummon(interaction, settings, states, closeState);
-      return;
-    }
-    if (interaction.commandName === "dismiss") {
-      await handleDismiss(interaction, states, closeState);
-      return;
-    }
-    if (interaction.commandName === "tts_status") {
-      await handleStatus(interaction, states);
-      return;
-    }
-    if (interaction.commandName === "tts_probe") {
-      await handleProbe(interaction, states);
-      return;
-    }
-    if (interaction.commandName === "tts_debug") {
-      await handleDebug(interaction, settings, states);
+    try {
+      if (interaction.commandName === "summon") {
+        await handleSummon(interaction, settings, states, closeState);
+        return;
+      }
+      if (interaction.commandName === "dismiss") {
+        await handleDismiss(interaction, states, closeState);
+        return;
+      }
+      if (interaction.commandName === "tts_status") {
+        await handleStatus(interaction, states);
+        return;
+      }
+      if (interaction.commandName === "tts_probe") {
+        await handleProbe(interaction, states);
+        return;
+      }
+      if (interaction.commandName === "tts_debug") {
+        await handleDebug(interaction, settings, states);
+      }
+    } catch (error) {
+      console.error(`Command /${interaction.commandName} failed:`, error);
+      await replyToFailedInteraction(interaction);
     }
   });
 
@@ -148,6 +162,11 @@ class GuildSpeechState {
     this.player.on("error", (error) => {
       console.error(`Discord audio player error in guild ${this.guildId}:`, error);
     });
+    this.player.on("stateChange", (oldState, newState) => {
+      console.log(
+        `Player state in guild ${this.guildId}: ${oldState.status} -> ${newState.status}`,
+      );
+    });
   }
 
   isConnected() {
@@ -186,8 +205,25 @@ class GuildSpeechState {
     await this.playExclusive(async () => {
       await entersState(this.connection, VoiceConnectionStatus.Ready, 20_000);
       await waitForVoiceEncryption(this.connection, 10_000);
-      const resource = createProbeResource(this.settings);
-      await playResource(this.player, resource);
+      await mkdir(this.settings.tempDir, { recursive: true });
+      const probePath = path.join(
+        this.settings.tempDir,
+        `probe-${randomUUID()}.ogg`,
+      );
+      try {
+        await generateProbeTone(probePath, this.settings);
+        const resource = createOggOpusResource(probePath, { kind: "probe" });
+        await playResource(this.player, resource);
+      } finally {
+        await unlink(probePath).catch((error) => {
+          if (error.code !== "ENOENT") {
+            console.warn(
+              `Could not remove temporary probe file ${probePath}:`,
+              error,
+            );
+          }
+        });
+      }
     });
   }
 
@@ -231,28 +267,49 @@ class GuildSpeechState {
     await this.playExclusive(async () => {
       await entersState(this.connection, VoiceConnectionStatus.Ready, 20_000);
       await mkdir(this.settings.tempDir, { recursive: true });
-      const outputPath = path.join(this.settings.tempDir, `${this.guildId}-${randomUUID()}.wav`);
+      const wavPath = path.join(
+        this.settings.tempDir,
+        `${this.guildId}-${randomUUID()}.wav`,
+      );
+      const oggPath = path.join(
+        this.settings.tempDir,
+        `${this.guildId}-${randomUUID()}.ogg`,
+      );
 
       try {
-        await synthesize(this.settings, item.text, outputPath);
+        await synthesize(this.settings, item.text, wavPath);
         if (this.closed) {
           return;
         }
 
-        console.log(
-          `Playing TTS message ${item.messageId} from ${outputPath} with ${this.settings.ffmpegExecutable}`,
-        );
+        await convertToOggOpus(wavPath, oggPath, this.settings);
+        if (this.closed) {
+          return;
+        }
+
+        console.log(`Playing TTS message ${item.messageId} from ${oggPath}`);
         await waitForVoiceEncryption(this.connection, 10_000);
-        const resource = createFileResource(outputPath, this.settings, {
+        const resource = createOggOpusResource(oggPath, {
           kind: "tts",
           messageId: item.messageId,
           channelName: item.channelName,
         });
         await playResource(this.player, resource);
       } finally {
-        await unlink(outputPath).catch((error) => {
+        await unlink(wavPath).catch((error) => {
           if (error.code !== "ENOENT") {
-            console.warn(`Could not remove temporary audio file ${outputPath}:`, error);
+            console.warn(
+              `Could not remove temporary audio file ${wavPath}:`,
+              error,
+            );
+          }
+        });
+        await unlink(oggPath).catch((error) => {
+          if (error.code !== "ENOENT") {
+            console.warn(
+              `Could not remove temporary audio file ${oggPath}:`,
+              error,
+            );
           }
         });
       }
@@ -260,11 +317,26 @@ class GuildSpeechState {
   }
 
   async playExclusive(callback) {
-    while (
-      this.player.state.status !== AudioPlayerStatus.Idle &&
-      this.player.state.status !== AudioPlayerStatus.AutoPaused
-    ) {
+    const allowed = new Set([
+      AudioPlayerStatus.Idle,
+      AudioPlayerStatus.AutoPaused,
+    ]);
+    if (this.player.state.status === AudioPlayerStatus.Paused) {
+      console.warn(
+        `Player was Paused in guild ${this.guildId}; forcing stop before next playback`,
+      );
+      this.player.stop(true);
+    }
+
+    let attempts = 0;
+    while (!allowed.has(this.player.state.status)) {
+      if (attempts >= 300) {
+        throw new Error(
+          `Timed out waiting for player to become idle in guild ${this.guildId}`,
+        );
+      }
       await new Promise((resolve) => setTimeout(resolve, 100));
+      attempts++;
     }
     await callback();
   }
@@ -302,8 +374,205 @@ async function registerCommands(client, settings, commands) {
   console.log("Synced global slash commands");
 }
 
+async function replyToFailedInteraction(interaction) {
+  const response = {
+    content: "Command failed; check the service logs.",
+    flags: MessageFlags.Ephemeral,
+  };
+  try {
+    if (interaction.deferred || interaction.replied) {
+      await interaction.editReply(response.content);
+      return;
+    }
+    await interaction.reply(response);
+  } catch (error) {
+    console.error("Could not send command failure response:", error);
+  }
+}
+
+function attachVoiceConnectionDiagnostics(connection, guildId) {
+  const seenNetworking = new WeakSet();
+  const attachFromState = (state) => {
+    attachNetworkingDiagnostics(Reflect.get(state, "networking"), guildId, seenNetworking);
+  };
+  attachFromState(connection.state);
+
+  connection.on("stateChange", (oldState, newState) => {
+    attachFromState(newState);
+    console.log(
+      `Voice [${guildId}]: ${describeVoiceStateChange(oldState, newState)}`,
+    );
+  });
+  connection.on("debug", (message) => {
+    console.log(`Voice debug [${guildId}]: ${sanitizeVoiceDebugMessage(message)}`);
+  });
+  connection.on("error", (error) => {
+    console.error(`Voice error [${guildId}]:`, error);
+  });
+}
+
+function attachNetworkingDiagnostics(networking, guildId, seenNetworking) {
+  if (networking === undefined || seenNetworking.has(networking)) {
+    return;
+  }
+  seenNetworking.add(networking);
+
+  networking.on("stateChange", (oldState, newState) => {
+    console.log(
+      `Voice network [${guildId}]: ${describeNetworkingState(oldState)} -> ${describeNetworkingState(newState)}`,
+    );
+  });
+  networking.on("close", (code) => {
+    console.warn(`Voice network close [${guildId}]: ${formatWebSocketCloseCode(code)}`);
+  });
+  networking.on("error", (error) => {
+    console.error(`Voice network error [${guildId}]:`, error);
+  });
+}
+
+function describeVoiceStateChange(oldState, newState) {
+  const details = [`${oldState.status} -> ${newState.status}`];
+  const oldNetworking = describeNetworkingState(Reflect.get(oldState, "networking")?.state);
+  const newNetworking = describeNetworkingState(Reflect.get(newState, "networking")?.state);
+  if (oldNetworking !== newNetworking) {
+    details.push(`networking ${oldNetworking} -> ${newNetworking}`);
+  }
+  if (newState.status === VoiceConnectionStatus.Disconnected) {
+    details.push(`reason=${formatDisconnectReason(newState.reason)}`);
+    if (newState.closeCode !== undefined) {
+      details.push(`close_code=${newState.closeCode}`);
+    }
+  }
+  return details.join("; ");
+}
+
+function describeVoiceConnectionState(connection) {
+  const state = connection.state;
+  const packets = Reflect.get(connection, "packets");
+  const details = [
+    `status=${state.status}`,
+    `networking=${describeNetworkingState(Reflect.get(state, "networking")?.state)}`,
+  ];
+  if (packets !== undefined) {
+    details.push(`server_packet=${packets.server === undefined ? "no" : "yes"}`);
+    details.push(`state_packet=${packets.state === undefined ? "no" : "yes"}`);
+  }
+  if (state.status === VoiceConnectionStatus.Disconnected) {
+    details.push(`reason=${formatDisconnectReason(state.reason)}`);
+    if (state.closeCode !== undefined) {
+      details.push(`close_code=${state.closeCode}`);
+    }
+  }
+  return details.join(" ");
+}
+
+function describeNetworkingState(state) {
+  if (state === undefined) {
+    return "none";
+  }
+  const labels = [
+    "OpeningWs",
+    "Identifying",
+    "UdpHandshaking",
+    "SelectingProtocol",
+    "Ready",
+    "Resuming",
+    "Closed",
+  ];
+  const details = [labels[state.code] ?? `unknown(${state.code})`];
+  if (Reflect.has(state, "ws")) {
+    details.push("ws");
+  }
+  if (Reflect.has(state, "udp")) {
+    details.push("udp");
+  }
+  if (Reflect.has(state, "connectionData")) {
+    details.push("connectionData");
+  }
+  return details.join("+");
+}
+
+function formatDisconnectReason(reason) {
+  switch (reason) {
+    case 0:
+      return "WebSocketClose";
+    case 1:
+      return "AdapterUnavailable";
+    case 2:
+      return "EndpointRemoved";
+    case 3:
+      return "Manual";
+    case undefined:
+      return "unknown";
+    default:
+      return String(reason);
+  }
+}
+
+function formatWebSocketCloseCode(code) {
+  const labels = {
+    1000: "NormalClosure",
+    1001: "GoingAway",
+    1002: "ProtocolError",
+    1003: "UnsupportedData",
+    1006: "AbnormalClosure",
+    4001: "UnknownOpcode",
+    4002: "FailedToDecodePayload",
+    4003: "NotAuthenticated",
+    4004: "AuthenticationFailed",
+    4005: "AlreadyAuthenticated",
+    4006: "SessionNoLongerValid",
+    4009: "SessionTimeout",
+    4011: "ServerNotFound",
+    4012: "UnknownProtocol",
+    4014: "Disconnected",
+    4015: "VoiceServerCrashed",
+    4016: "UnknownEncryptionMode",
+  };
+  return `${code} (${labels[code] ?? "unknown"})`;
+}
+
+function sanitizeVoiceDebugMessage(message) {
+  const sanitized = String(message)
+    .replace(/"token":"[^"]*"/g, '"token":"[redacted]"')
+    .replace(/"sessionId":"[^"]*"/g, '"sessionId":"[redacted]"')
+    .replace(/"session_id":"[^"]*"/g, '"session_id":"[redacted]"');
+  return truncate(sanitized, 2_000);
+}
+
+async function destroyVoiceConnection(connection, timeoutMs) {
+  if (connection.state.status !== VoiceConnectionStatus.Destroyed) {
+    connection.destroy();
+  }
+  await waitForConnectionDestroyed(connection, timeoutMs);
+}
+
+function waitForConnectionDestroyed(connection, timeoutMs) {
+  if (connection.state.status === VoiceConnectionStatus.Destroyed) {
+    return Promise.resolve();
+  }
+
+  return new Promise((resolve) => {
+    let timeout;
+    const onDestroyed = () => cleanup();
+    function cleanup() {
+      clearTimeout(timeout);
+      connection.off(VoiceConnectionStatus.Destroyed, onDestroyed);
+      resolve();
+    }
+
+    timeout = setTimeout(() => {
+      console.warn(
+        `Timed out waiting for voice connection teardown; ${describeVoiceConnectionState(connection)}`,
+      );
+      cleanup();
+    }, timeoutMs);
+    connection.once(VoiceConnectionStatus.Destroyed, onDestroyed);
+  });
+}
+
 async function handleSummon(interaction, settings, states, closeState) {
-  await interaction.deferReply({ ephemeral: true });
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   if (interaction.guild === null || !interaction.inCachedGuild()) {
     await interaction.editReply("Use this command inside a server.");
@@ -342,8 +611,15 @@ async function handleSummon(interaction, settings, states, closeState) {
     return;
   }
 
+  const existingConnection = getVoiceConnection(interaction.guild.id);
   await closeState(interaction.guild.id);
-  getVoiceConnection(interaction.guild.id)?.destroy();
+  if (existingConnection !== undefined) {
+    await destroyVoiceConnection(existingConnection, 5_000);
+  }
+  const unmanagedConnection = getVoiceConnection(interaction.guild.id);
+  if (unmanagedConnection !== undefined) {
+    await destroyVoiceConnection(unmanagedConnection, 5_000);
+  }
 
   console.log(`Connecting to voice channel ${channel.name} (${channel.id}), type=${channel.type}`);
   const connection = joinVoiceChannel({
@@ -352,14 +628,17 @@ async function handleSummon(interaction, settings, states, closeState) {
     adapterCreator: interaction.guild.voiceAdapterCreator,
     selfDeaf: false,
     selfMute: false,
+    debug: true,
     daveEncryption: settings.discordDaveEncryption,
   });
+  attachVoiceConnectionDiagnostics(connection, interaction.guild.id);
 
   try {
     await entersState(connection, VoiceConnectionStatus.Ready, 30_000);
   } catch (error) {
+    const snapshot = describeVoiceConnectionState(connection);
     connection.destroy();
-    console.error(`Could not connect to voice in guild ${interaction.guild.id}:`, error);
+    console.error(`Could not connect to voice in guild ${interaction.guild.id}; ${snapshot}:`, error);
     await interaction.editReply("I could not connect to that voice channel; check the service logs.");
     return;
   }
@@ -390,7 +669,7 @@ async function handleSummon(interaction, settings, states, closeState) {
 }
 
 async function handleDismiss(interaction, states, closeState) {
-  await interaction.deferReply({ ephemeral: true });
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   if (interaction.guildId === null) {
     await interaction.editReply("Use this command inside a server.");
@@ -405,25 +684,25 @@ async function handleDismiss(interaction, states, closeState) {
 
 async function handleStatus(interaction, states) {
   if (interaction.guildId === null) {
-    await interaction.reply({ content: "Use this command inside a server.", ephemeral: true });
+    await interaction.reply({ content: "Use this command inside a server.", flags: MessageFlags.Ephemeral });
     return;
   }
 
   const state = states.get(interaction.guildId);
   if (state === undefined || !state.isConnected()) {
-    await interaction.reply({ content: "TTS is not active.", ephemeral: true });
+    await interaction.reply({ content: "TTS is not active.", flags: MessageFlags.Ephemeral });
     return;
   }
 
   const channelId = state.connection.joinConfig.channelId;
   await interaction.reply({
     content: `TTS is active in <#${channelId}>; ${state.queueSize()} message(s) queued.`,
-    ephemeral: true,
+    flags: MessageFlags.Ephemeral,
   });
 }
 
 async function handleProbe(interaction, states) {
-  await interaction.deferReply({ ephemeral: true });
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   if (interaction.guildId === null) {
     await interaction.editReply("Use this command inside a server.");
@@ -451,13 +730,13 @@ async function handleProbe(interaction, states) {
 
 async function handleDebug(interaction, settings, states) {
   if (interaction.guild === null || interaction.guildId === null || !interaction.inCachedGuild()) {
-    await interaction.reply({ content: "Use this command inside a server.", ephemeral: true });
+    await interaction.reply({ content: "Use this command inside a server.", flags: MessageFlags.Ephemeral });
     return;
   }
 
   const state = states.get(interaction.guildId);
   if (state === undefined || !state.isConnected()) {
-    await interaction.reply({ content: "TTS is not active.", ephemeral: true });
+    await interaction.reply({ content: "TTS is not active.", flags: MessageFlags.Ephemeral });
     return;
   }
 
@@ -499,7 +778,7 @@ async function handleDebug(interaction, settings, states) {
 
   await interaction.reply({
     content: codeBlock(truncate(details.join("\n"), 1900)),
-    ephemeral: true,
+    flags: MessageFlags.Ephemeral,
   });
 }
 

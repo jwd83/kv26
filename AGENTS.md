@@ -59,5 +59,5 @@ npm run check
 - Preserve `.env`, voice models, and other local runtime artifacts.
 - Prefer existing config loading in `src/config.js` over adding new environment parsing paths.
 - If the bot joins voice but service playback is silent, check for missing system `ffmpeg`/`libopus0` before changing playback code. If logs show playback started and ffmpeg exited cleanly, try another voice channel to rule out channel-specific Discord voice state. Use `/tts_debug`; a non-empty `rtc_region` means the Discord channel has a voice region override and should usually be reset to Automatic.
-- Keep `DISCORD_DAVE_ENCRYPTION=false` for normal bot playback. If DAVE is enabled and `/tts_debug` shows `dave: enabled ... ready=false`, Discord may show successful playback while clients receive undecodable silence.
+- Keep `DISCORD_DAVE_ENCRYPTION=true` for normal bot playback. Discord voice channels require DAVE support as of March 1, 2026. If `/tts_debug` shows `dave: enabled ... ready=false`, the bot is connected but should not send playback until DAVE media encryption is ready.
 - If changing startup behavior, update both `README.md` and this file so the systemd service notes stay accurate.

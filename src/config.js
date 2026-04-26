@@ -17,7 +17,7 @@ export function loadSettings() {
   const settings = {
     discordToken: requiredString("DISCORD_TOKEN"),
     commandGuildId: optionalString("DISCORD_GUILD_ID", null),
-    discordDaveEncryption: optionalBoolean("DISCORD_DAVE_ENCRYPTION", false),
+    discordDaveEncryption: optionalBoolean("DISCORD_DAVE_ENCRYPTION", true),
     ttsEngine,
     piperExecutable: optionalExecutable("PIPER_EXECUTABLE", "piper"),
     piperModel: optionalPath("PIPER_MODEL"),

@@ -8,7 +8,7 @@ Spoken text is prefixed with the sender's display name. The sanitizer removes UR
 
 Use Piper for the best CPU-friendly local voice quality. eSpeak is available as a lightweight fallback. Piper is still an external CLI, so it can be installed system-wide or kept in the existing project `.venv/bin`. When `PIPER_EXECUTABLE=piper`, the bot will use `.venv/bin/piper` automatically if it exists.
 
-The Discord voice stack is now `@discordjs/voice` instead of the Python Discord voice implementation. The current `@discordjs/voice` package requires Node.js 22.12.0 or newer. DAVE end-to-end voice encryption is disabled by default for this bot because the spoken audio is server-side TTS and a pending DAVE session can make playback silently undecodable.
+The Discord voice stack is now `@discordjs/voice` instead of the Python Discord voice implementation. The current `@discordjs/voice` package requires Node.js 22.12.0 or newer. DAVE end-to-end voice encryption is enabled by default because Discord voice channels require DAVE support as of March 1, 2026.
 
 ## Setup
 
@@ -43,7 +43,7 @@ Set at least:
 ```dotenv
 DISCORD_TOKEN=your_bot_token
 DISCORD_GUILD_ID=your_test_server_id
-DISCORD_DAVE_ENCRYPTION=false
+DISCORD_DAVE_ENCRYPTION=true
 PIPER_MODEL=voices/en_US-lessac-medium.onnx
 FFMPEG_EXECUTABLE=/usr/bin/ffmpeg
 ```
