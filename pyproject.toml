@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "discord-tts-bot"
+version = "0.1.0"
+description = "A lightweight Discord text-to-speech voice bot"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "discord.py[voice]>=2.4,<3",
+    "imageio-ffmpeg>=0.5,<1",
+    "python-dotenv>=1.0,<2",
+]
+
+[project.scripts]
+discord-tts-bot = "discord_tts_bot.bot:main"
+
+[project.optional-dependencies]
+piper = ["piper-tts>=1.2,<2"]
+pyttsx3 = ["pyttsx3>=2.90,<3"]
+
+[dependency-groups]
+dev = ["pytest>=8,<9"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
