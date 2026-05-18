@@ -8,6 +8,7 @@ import {
   Events,
   GatewayIntentBits,
   MessageFlags,
+  Partials,
   PermissionFlagsBits,
   SlashCommandBuilder,
 } from "discord.js";
@@ -37,8 +38,10 @@ export function createBot(settings) {
       GatewayIntentBits.Guilds,
       GatewayIntentBits.GuildMessages,
       GatewayIntentBits.GuildVoiceStates,
+      GatewayIntentBits.DirectMessages,
       GatewayIntentBits.MessageContent,
     ],
+    partials: [Partials.Channel],
   });
   const states = new Map();
   const commands = buildCommands();
@@ -59,28 +62,16 @@ export function createBot(settings) {
   });
 
   client.on(Events.MessageCreate, async (message) => {
-    if (message.author.bot || message.guildId === null) {
+    if (message.author.bot) {
       return;
     }
 
-    const state = states.get(message.guildId);
-    if (state === undefined || !state.isConnected()) {
+    if (message.guildId === null) {
+      await handleDirectMessage(message, settings, states);
       return;
     }
 
-    const cleanText = sanitizeMessageText(message.cleanContent || message.content, settings.maxChars);
-    if (!cleanText) {
-      return;
-    }
-
-    const speaker = sanitizeSpeakerHandle(
-      message.member?.displayName || message.author.displayName || message.author.username,
-    );
-    await state.enqueue({
-      text: `${speaker} says ${cleanText}`,
-      messageId: message.id,
-      channelName: "name" in message.channel ? message.channel.name : "unknown",
-    });
+    await handleGuildMessage(message, settings, states);
   });
 
   client.on(Events.VoiceStateUpdate, async (oldState, newState) => {
@@ -372,6 +363,84 @@ async function registerCommands(client, settings, commands) {
 
   await client.application.commands.set(commands);
   console.log("Synced global slash commands");
+}
+
+async function handleGuildMessage(message, settings, states) {
+  const state = states.get(message.guildId);
+  if (state === undefined || !state.isConnected()) {
+    return;
+  }
+
+  await enqueueMessageForSpeech({
+    state,
+    message,
+    settings,
+    speakerHandle: message.member?.displayName || message.author.displayName || message.author.username,
+    channelName: "name" in message.channel ? message.channel.name : "unknown",
+    formatText: (speaker, text) => `${speaker} says ${text}`,
+  });
+}
+
+async function handleDirectMessage(message, settings, states) {
+  const state = selectDirectMessageTarget(message.client, states, message.author.id);
+  if (state === null) {
+    console.warn(
+      `Ignoring DM ${message.id} from ${message.author.id}; no unambiguous active voice connection`,
+    );
+    return;
+  }
+
+  await enqueueMessageForSpeech({
+    state,
+    message,
+    settings,
+    speakerHandle: message.author.displayName || message.author.username,
+    channelName: "direct message",
+    formatText: (speaker, text) => `Direct message from ${speaker} says ${text}`,
+  });
+}
+
+async function enqueueMessageForSpeech({
+  state,
+  message,
+  settings,
+  speakerHandle,
+  channelName,
+  formatText,
+}) {
+  const cleanText = sanitizeMessageText(message.cleanContent || message.content, settings.maxChars);
+  if (!cleanText) {
+    return;
+  }
+
+  const speaker = sanitizeSpeakerHandle(speakerHandle);
+  await state.enqueue({
+    text: formatText(speaker, cleanText),
+    messageId: message.id,
+    channelName,
+  });
+}
+
+export function selectDirectMessageTarget(client, states, authorId) {
+  const activeStates = [...states.values()].filter((state) => state.isConnected());
+  if (activeStates.length <= 1) {
+    return activeStates[0] ?? null;
+  }
+
+  const matchingStates = activeStates.filter((state) =>
+    authorIsInConnectedVoiceChannel(client, state, authorId),
+  );
+  if (matchingStates.length === 1) {
+    return matchingStates[0];
+  }
+
+  return null;
+}
+
+function authorIsInConnectedVoiceChannel(client, state, authorId) {
+  const guild = client.guilds.cache.get(state.guildId);
+  const authorVoiceState = guild?.voiceStates.cache.get(authorId);
+  return authorVoiceState?.channelId === state.connection.joinConfig.channelId;
 }
 
 async function replyToFailedInteraction(interaction) {

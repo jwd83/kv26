@@ -1,6 +1,6 @@
 # Discord TTS Bot
 
-A Discord text-to-speech bot built with Node.js, `discord.js`, and `@discordjs/voice`. It joins a voice channel with `/summon`, listens to text messages across the server, and speaks each message into that voice channel.
+A Discord text-to-speech bot built with Node.js, `discord.js`, and `@discordjs/voice`. It joins a voice channel with `/summon`, listens to text messages across the server, and speaks each message into that voice channel. It can also speak direct messages it receives into the active voice connection.
 
 Spoken text is prefixed with the sender's display name. The sanitizer removes URLs, Discord mention IDs, custom emoji tags, timestamps, and long numeric ID strings before TTS.
 
@@ -66,7 +66,7 @@ In Discord:
 /tts_debug
 ```
 
-Run `/summon` while you are in a voice channel. After that, the bot will speak text messages from all channels it can see in that server into the summoned voice channel.
+Run `/summon` while you are in a voice channel. After that, the bot will speak text messages from all channels it can see in that server into the summoned voice channel. Direct messages to the bot are spoken into the only active voice connection, or into the active connection whose voice channel currently contains the DM sender when multiple servers are active.
 
 ## Run as a Service
 
