@@ -391,7 +391,7 @@ async function handleDirectMessage(message, settings, states, receivedAt) {
   const state = selectDirectMessageTarget(message.client, states, message.author.id);
   if (state === null) {
     console.warn(
-      `Ignoring DM ${message.id} from ${message.author.id}; no unambiguous active voice connection`,
+      `Ignoring DM ${message.id} from ${message.author.id}; sender is not in exactly one active bot voice channel`,
     );
     return;
   }
@@ -434,13 +434,9 @@ async function enqueueMessageForSpeech({
 }
 
 export function selectDirectMessageTarget(client, states, authorId) {
-  const activeStates = [...states.values()].filter((state) => state.isConnected());
-  if (activeStates.length <= 1) {
-    return activeStates[0] ?? null;
-  }
-
-  const matchingStates = activeStates.filter((state) =>
-    authorIsInConnectedVoiceChannel(client, state, authorId),
+  const matchingStates = [...states.values()].filter(
+    (state) => state.isConnected()
+      && authorIsInConnectedVoiceChannel(client, state, authorId),
   );
   if (matchingStates.length === 1) {
     return matchingStates[0];

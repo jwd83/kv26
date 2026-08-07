@@ -45,11 +45,28 @@ test("selectDirectMessageTarget returns null when no speech state is active", ()
   assert.equal(selectDirectMessageTarget(clientWithVoiceStates({}), states, "user-a"), null);
 });
 
-test("selectDirectMessageTarget uses the sole active speech state", () => {
+test("selectDirectMessageTarget rejects a DM author outside the bot's voice channel", () => {
   const target = state("guild-a", "voice-a");
   const states = new Map([["guild-a", target]]);
+  const client = clientWithVoiceStates({
+    "guild-a": {
+      "user-a": "elsewhere",
+    },
+  });
 
-  assert.equal(selectDirectMessageTarget(clientWithVoiceStates({}), states, "user-a"), target);
+  assert.equal(selectDirectMessageTarget(client, states, "user-a"), null);
+});
+
+test("selectDirectMessageTarget uses the sole active voice channel containing the DM author", () => {
+  const target = state("guild-a", "voice-a");
+  const states = new Map([["guild-a", target]]);
+  const client = clientWithVoiceStates({
+    "guild-a": {
+      "user-a": "voice-a",
+    },
+  });
+
+  assert.equal(selectDirectMessageTarget(client, states, "user-a"), target);
 });
 
 test("selectDirectMessageTarget uses the active voice channel containing the DM author", () => {
