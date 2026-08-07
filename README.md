@@ -2,7 +2,7 @@
 
 A Discord text-to-speech bot built with Node.js, `discord.js`, and `@discordjs/voice`. It joins a voice channel with `/summon`, listens to text messages across the server, and speaks each message into that voice channel. It can also speak direct messages it receives into the active voice connection.
 
-Spoken text is prefixed with the sender's display name. The sanitizer removes URLs, Discord mention IDs, custom emoji tags, timestamps, and long numeric ID strings before TTS.
+The first message from a speaker is prefixed with their display name. Consecutive messages from the same speaker in the same text channel omit the repeated “user says” prefix until another speaker talks or the channel has been quiet for 60 seconds. The sanitizer removes URLs, Discord mention IDs, custom emoji tags, timestamps, and long numeric ID strings before TTS.
 
 ## Runtime Choice
 
@@ -80,6 +80,8 @@ In Discord:
 ```
 
 Run `/summon` while you are in a voice channel. After that, the bot will speak text messages from all channels it can see in that server into the summoned voice channel. Direct messages to the bot are spoken into the only active voice connection, or into the active connection whose voice channel currently contains the DM sender when multiple servers are active.
+
+Messages are played in the order they are received. While one message is playing, the bot prepares later queued messages in FIFO order to reduce the silence between messages. Set `TTS_SPEAKER_COOLDOWN_SECONDS` to change the 60-second same-speaker announcement cooldown; set it to `0` to announce every message.
 
 ## Run as a Service
 

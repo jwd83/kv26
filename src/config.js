@@ -49,6 +49,8 @@ export function loadSettings() {
     ffmpegExecutable: optionalString("FFMPEG_EXECUTABLE", "ffmpeg"),
     maxChars: optionalInteger("TTS_MAX_CHARS", 280),
     queueLimit: optionalInteger("TTS_QUEUE_LIMIT", 30),
+    speakerAnnouncementCooldownMs:
+      optionalInteger("TTS_SPEAKER_COOLDOWN_SECONDS", 60) * 1000,
     tempDir: optionalPath("TTS_TEMP_DIR") ?? "/tmp/discord-tts-bot",
   };
 
@@ -57,6 +59,12 @@ export function loadSettings() {
   }
   if (settings.queueLimit < 1) {
     throw new Error("TTS_QUEUE_LIMIT must be at least 1");
+  }
+  if (
+    !Number.isSafeInteger(settings.speakerAnnouncementCooldownMs)
+    || settings.speakerAnnouncementCooldownMs < 0
+  ) {
+    throw new Error("TTS_SPEAKER_COOLDOWN_SECONDS must be a non-negative integer");
   }
   if (!SUPERTONIC_MODELS.has(settings.supertonicModel)) {
     throw new Error(

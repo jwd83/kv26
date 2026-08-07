@@ -30,6 +30,7 @@ import {
   playResource,
 } from "./audio.js";
 import { sanitizeMessageText, sanitizeSpeakerHandle } from "./sanitizer.js";
+import { OrderedSpeechQueue, SpeakerAnnouncementTracker } from "./speech.js";
 import { closeTts, prepareTts, synthesize } from "./tts.js";
 
 export function createBot(settings) {
@@ -66,12 +67,13 @@ export function createBot(settings) {
       return;
     }
 
+    const receivedAt = Date.now();
     if (message.guildId === null) {
-      await handleDirectMessage(message, settings, states);
+      await handleDirectMessage(message, settings, states, receivedAt);
       return;
     }
 
-    await handleGuildMessage(message, settings, states);
+    await handleGuildMessage(message, settings, states, receivedAt);
   });
 
   client.on(Events.VoiceStateUpdate, async (oldState, newState) => {
@@ -136,15 +138,26 @@ class GuildSpeechState {
     this.guildId = guildId;
     this.connection = connection;
     this.settings = settings;
-    this.queue = [];
     this.closed = false;
-    this.worker = null;
     this.player = createAudioPlayer({
       behaviors: {
         noSubscriber: NoSubscriberBehavior.Pause,
       },
     });
     this.connection.subscribe(this.player);
+    this.speakerAnnouncements = new SpeakerAnnouncementTracker(
+      this.settings.speakerAnnouncementCooldownMs,
+    );
+    this.speechQueue = new OrderedSpeechQueue({
+      maxQueued: this.settings.queueLimit,
+      prepare: (item) => this.prepareSpeech(item),
+      play: (prepared) => this.playPreparedSpeech(prepared),
+      dispose: (prepared) => this.disposePreparedSpeech(prepared),
+      onError: (error, item, stage) => {
+        const messageId = item?.messageId ?? "unknown";
+        console.error(`Failed to ${stage} TTS message ${messageId}:`, error);
+      },
+    });
 
     this.connection.on(VoiceConnectionStatus.Disconnected, () => {
       console.warn(`Voice connection disconnected in guild ${this.guildId}`);
@@ -167,7 +180,7 @@ class GuildSpeechState {
   }
 
   queueSize() {
-    return this.queue.length;
+    return this.speechQueue.size();
   }
 
   playerStatus() {
@@ -178,20 +191,25 @@ class GuildSpeechState {
     return this.connection.state.status;
   }
 
-  async enqueue(item) {
+  enqueue(item) {
     if (this.closed) {
       return false;
     }
-    if (this.queue.length >= this.settings.queueLimit) {
+    if (!this.speechQueue.canEnqueue()) {
       console.warn(
         `Dropping TTS message ${item.messageId} in guild ${this.guildId} because the queue is full`,
       );
       return false;
     }
 
-    this.queue.push(item);
-    this.startWorker();
-    return true;
+    const text = this.speakerAnnouncements.format({
+      announcement: item.announcement,
+      receivedAt: item.receivedAt,
+      roomId: item.roomId,
+      speakerId: item.speakerId,
+      text: item.text,
+    });
+    return this.speechQueue.enqueue({ ...item, text });
   }
 
   async playProbe() {
@@ -222,91 +240,68 @@ class GuildSpeechState {
 
   async close({ disconnect = true } = {}) {
     this.closed = true;
-    this.queue = [];
     this.player.stop(true);
     if (disconnect && this.connection.state.status !== VoiceConnectionStatus.Destroyed) {
       this.connection.destroy();
     }
+    await this.speechQueue.close();
   }
 
-  startWorker() {
-    if (this.worker !== null) {
+  async prepareSpeech(item) {
+    await mkdir(this.settings.tempDir, { recursive: true });
+    const wavPath = path.join(
+      this.settings.tempDir,
+      `${this.guildId}-${randomUUID()}.wav`,
+    );
+    const oggPath = path.join(
+      this.settings.tempDir,
+      `${this.guildId}-${randomUUID()}.ogg`,
+    );
+    let keepOgg = false;
+
+    try {
+      await synthesize(this.settings, item.text, wavPath);
+      if (this.closed) {
+        return { ...item, oggPath: null };
+      }
+
+      await convertToOggOpus(wavPath, oggPath, this.settings);
+      keepOgg = true;
+      return { ...item, oggPath };
+    } finally {
+      await removeTemporaryFile(wavPath);
+      if (!keepOgg) {
+        await removeTemporaryFile(oggPath);
+      }
+    }
+  }
+
+  async playPreparedSpeech(prepared) {
+    if (this.closed || prepared.oggPath === null) {
       return;
     }
-    this.worker = this.runQueue()
-      .catch((error) => {
-        console.error(`TTS worker failed in guild ${this.guildId}:`, error);
-      })
-      .finally(() => {
-        this.worker = null;
-        if (!this.closed && this.queue.length > 0) {
-          this.startWorker();
-        }
-      });
-  }
 
-  async runQueue() {
-    while (!this.closed && this.queue.length > 0) {
-      const item = this.queue.shift();
-      try {
-        await this.speak(item);
-      } catch (error) {
-        console.error(`Failed to speak message ${item.messageId}:`, error);
-      }
-    }
-  }
-
-  async speak(item) {
     await this.playExclusive(async () => {
       await entersState(this.connection, VoiceConnectionStatus.Ready, 20_000);
-      await mkdir(this.settings.tempDir, { recursive: true });
-      const wavPath = path.join(
-        this.settings.tempDir,
-        `${this.guildId}-${randomUUID()}.wav`,
-      );
-      const oggPath = path.join(
-        this.settings.tempDir,
-        `${this.guildId}-${randomUUID()}.ogg`,
-      );
-
-      try {
-        await synthesize(this.settings, item.text, wavPath);
-        if (this.closed) {
-          return;
-        }
-
-        await convertToOggOpus(wavPath, oggPath, this.settings);
-        if (this.closed) {
-          return;
-        }
-
-        console.log(`Playing TTS message ${item.messageId} from ${oggPath}`);
-        await waitForVoiceEncryption(this.connection, 10_000);
-        const resource = createOggOpusResource(oggPath, {
-          kind: "tts",
-          messageId: item.messageId,
-          channelName: item.channelName,
-        });
-        await playResource(this.player, resource);
-      } finally {
-        await unlink(wavPath).catch((error) => {
-          if (error.code !== "ENOENT") {
-            console.warn(
-              `Could not remove temporary audio file ${wavPath}:`,
-              error,
-            );
-          }
-        });
-        await unlink(oggPath).catch((error) => {
-          if (error.code !== "ENOENT") {
-            console.warn(
-              `Could not remove temporary audio file ${oggPath}:`,
-              error,
-            );
-          }
-        });
+      if (this.closed) {
+        return;
       }
+
+      console.log(`Playing TTS message ${prepared.messageId} from ${prepared.oggPath}`);
+      await waitForVoiceEncryption(this.connection, 10_000);
+      const resource = createOggOpusResource(prepared.oggPath, {
+        kind: "tts",
+        messageId: prepared.messageId,
+        channelName: prepared.channelName,
+      });
+      await playResource(this.player, resource);
     });
+  }
+
+  async disposePreparedSpeech(prepared) {
+    if (prepared.oggPath !== null) {
+      await removeTemporaryFile(prepared.oggPath);
+    }
   }
 
   async playExclusive(callback) {
@@ -333,6 +328,14 @@ class GuildSpeechState {
     }
     await callback();
   }
+}
+
+async function removeTemporaryFile(filePath) {
+  await unlink(filePath).catch((error) => {
+    if (error.code !== "ENOENT") {
+      console.warn(`Could not remove temporary audio file ${filePath}:`, error);
+    }
+  });
 }
 
 function buildCommands() {
@@ -367,7 +370,7 @@ async function registerCommands(client, settings, commands) {
   console.log("Synced global slash commands");
 }
 
-async function handleGuildMessage(message, settings, states) {
+async function handleGuildMessage(message, settings, states, receivedAt) {
   const state = states.get(message.guildId);
   if (state === undefined || !state.isConnected()) {
     return;
@@ -377,13 +380,14 @@ async function handleGuildMessage(message, settings, states) {
     state,
     message,
     settings,
+    receivedAt,
     speakerHandle: message.member?.displayName || message.author.displayName || message.author.username,
     channelName: "name" in message.channel ? message.channel.name : "unknown",
-    formatText: (speaker, text) => `${speaker} says ${text}`,
+    formatAnnouncement: (speaker) => `${speaker} says`,
   });
 }
 
-async function handleDirectMessage(message, settings, states) {
+async function handleDirectMessage(message, settings, states, receivedAt) {
   const state = selectDirectMessageTarget(message.client, states, message.author.id);
   if (state === null) {
     console.warn(
@@ -396,9 +400,10 @@ async function handleDirectMessage(message, settings, states) {
     state,
     message,
     settings,
+    receivedAt,
     speakerHandle: message.author.displayName || message.author.username,
     channelName: "direct message",
-    formatText: (speaker, text) => `Direct message from ${speaker} says ${text}`,
+    formatAnnouncement: (speaker) => `Direct message from ${speaker} says`,
   });
 }
 
@@ -406,9 +411,10 @@ async function enqueueMessageForSpeech({
   state,
   message,
   settings,
+  receivedAt,
   speakerHandle,
   channelName,
-  formatText,
+  formatAnnouncement,
 }) {
   const cleanText = sanitizeMessageText(message.cleanContent || message.content, settings.maxChars);
   if (!cleanText) {
@@ -417,9 +423,13 @@ async function enqueueMessageForSpeech({
 
   const speaker = sanitizeSpeakerHandle(speakerHandle);
   await state.enqueue({
-    text: formatText(speaker, cleanText),
+    announcement: formatAnnouncement(speaker),
+    text: cleanText,
     messageId: message.id,
     channelName,
+    receivedAt,
+    roomId: message.channelId,
+    speakerId: message.author.id,
   });
 }
 
@@ -827,6 +837,7 @@ async function handleDebug(interaction, settings, states) {
     `connection_status: ${state.connectionStatus()}`,
     `player_status: ${state.playerStatus()}`,
     `queued: ${state.queueSize()}`,
+    `speaker_cooldown_seconds: ${settings.speakerAnnouncementCooldownMs / 1000}`,
     `ping_ws: ${state.connection.ping.ws ?? "unknown"}`,
     `ping_udp: ${state.connection.ping.udp ?? "unknown"}`,
     `rtc_region: ${channel !== undefined && "rtcRegion" in channel ? channel.rtcRegion : null}`,

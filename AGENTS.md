@@ -2,7 +2,7 @@
 
 ## Project
 
-This is a Node.js Discord text-to-speech bot. The runtime entrypoint is `src/index.js`, with bot behavior split across `src/bot.js`, `src/audio.js`, `src/tts.js`, `src/config.js`, and `src/sanitizer.js`. Supertonic uses the persistent Node bridge in `src/supertonic.js` and Python worker in `src/supertonic_worker.py`.
+This is a Node.js Discord text-to-speech bot. The runtime entrypoint is `src/index.js`, with bot behavior split across `src/bot.js`, `src/audio.js`, `src/tts.js`, `src/config.js`, `src/sanitizer.js`, and the ordered playback helpers in `src/speech.js`. Supertonic uses the persistent Node bridge in `src/supertonic.js` and Python worker in `src/supertonic_worker.py`.
 
 ## Setup
 
