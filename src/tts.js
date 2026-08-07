@@ -1,9 +1,34 @@
 import { spawn } from "node:child_process";
 import { stat } from "node:fs/promises";
 
+import {
+  closeSupertonic,
+  prepareSupertonic,
+  synthesizeSupertonic,
+} from "./supertonic.js";
+
 export class TTSError extends Error {}
 
+const synthesizeKokoro = createKokoroSynthesizer();
+
 export async function synthesize(settings, text, outputPath) {
+  if (settings.ttsEngine === "supertonic") {
+    try {
+      await synthesizeSupertonic(settings, text, outputPath);
+      await assertOutputFile(outputPath, "Supertonic");
+      return;
+    } catch (error) {
+      if (error instanceof TTSError) {
+        throw error;
+      }
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new TTSError(`Supertonic failed: ${detail}`, { cause: error });
+    }
+  }
+  if (settings.ttsEngine === "kokoro") {
+    await synthesizeKokoro(settings, text, outputPath);
+    return;
+  }
   if (settings.ttsEngine === "piper") {
     await synthesizePiper(settings, text, outputPath);
     return;
@@ -13,6 +38,70 @@ export async function synthesize(settings, text, outputPath) {
     return;
   }
   throw new TTSError(`Unsupported TTS engine: ${settings.ttsEngine}`);
+}
+
+export async function prepareTts(settings) {
+  if (settings.ttsEngine === "supertonic") {
+    await prepareSupertonic(settings);
+  }
+}
+
+export async function closeTts() {
+  await closeSupertonic();
+}
+
+export function createKokoroSynthesizer(loadModel = loadKokoroModel) {
+  const modelPromises = new Map();
+
+  return async (settings, text, outputPath) => {
+    const modelKey = JSON.stringify([
+      settings.kokoroModel,
+      settings.kokoroDtype,
+      settings.kokoroCacheDir,
+    ]);
+    let modelPromise = modelPromises.get(modelKey);
+    if (modelPromise === undefined) {
+      modelPromise = Promise.resolve().then(() => loadModel(settings));
+      modelPromises.set(modelKey, modelPromise);
+      modelPromise.catch(() => {
+        if (modelPromises.get(modelKey) === modelPromise) {
+          modelPromises.delete(modelKey);
+        }
+      });
+    }
+
+    try {
+      const tts = await modelPromise;
+      const audio = await tts.generate(text, {
+        voice: settings.kokoroVoice,
+        speed: settings.kokoroSpeed,
+      });
+      await audio.save(outputPath);
+      await assertOutputFile(outputPath, "Kokoro");
+    } catch (error) {
+      if (error instanceof TTSError) {
+        throw error;
+      }
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new TTSError(`Kokoro failed: ${detail}`, { cause: error });
+    }
+  };
+}
+
+async function loadKokoroModel(settings) {
+  const { env } = await import("@huggingface/transformers");
+  env.cacheDir = settings.kokoroCacheDir;
+
+  const { KokoroTTS } = await import("kokoro-js");
+  console.log(
+    `Loading Kokoro model ${settings.kokoroModel} on CPU (${settings.kokoroDtype})`,
+  );
+  const model = await KokoroTTS.from_pretrained(settings.kokoroModel, {
+    device: "cpu",
+    dtype: settings.kokoroDtype,
+  });
+  console.log(`Kokoro model ${settings.kokoroModel} is ready`);
+  return model;
 }
 
 async function synthesizePiper(settings, text, outputPath) {

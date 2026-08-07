@@ -6,7 +6,11 @@ Spoken text is prefixed with the sender's display name. The sanitizer removes UR
 
 ## Runtime Choice
 
-Use Piper for the best CPU-friendly local voice quality. eSpeak is available as a lightweight fallback. Piper is still an external CLI, so it can be installed system-wide or kept in the existing project `.venv/bin`. When `PIPER_EXECUTABLE=piper`, the bot will use `.venv/bin/piper` automatically if it exists.
+Supertonic 3 is the default CPU TTS backend. The bot starts a persistent Python worker, preloads the model before connecting to Discord, and reuses that process for every message. The model downloads on first use and is cached under `.cache/supertonic3`. The default voice is `M1` with five diffusion steps.
+
+Kokoro-82M remains available through the in-process `kokoro-js` backend. Its default `q8` weights are cached under `.cache/kokoro`.
+
+Piper remains available as an external CLI fallback and eSpeak as a lightweight fallback. For executable settings such as `SUPERTONIC_PYTHON_EXECUTABLE=python` and `PIPER_EXECUTABLE=piper`, the bot automatically prefers the matching executable in `.venv/bin` when present.
 
 The Discord voice stack is now `@discordjs/voice` instead of the Python Discord voice implementation. The current `@discordjs/voice` package requires Node.js 22.12.0 or newer. DAVE end-to-end voice encryption is enabled by default because Discord voice channels require DAVE support as of March 1, 2026.
 
@@ -23,14 +27,21 @@ The Discord voice stack is now `@discordjs/voice` instead of the Python Discord 
 npm install
 ```
 
-5. Install system audio tools. FFmpeg must be able to encode Opus:
+5. Install the pinned Supertonic Python dependency:
+
+```bash
+test -x .venv/bin/python || uv venv --python 3.12
+uv pip install --python .venv/bin/python -r requirements-supertonic.txt
+```
+
+Supertonic requires Python 3.9 or newer. The project currently uses Python 3.12.
+
+6. Install system audio tools. FFmpeg must be able to encode Opus:
 
 ```bash
 sudo apt update
 sudo apt install -y ffmpeg libopus0
 ```
-
-6. Download or keep a Piper voice model under `voices/`.
 
 7. Copy the example config:
 
@@ -44,7 +55,9 @@ Set at least:
 DISCORD_TOKEN=your_bot_token
 DISCORD_GUILD_ID=your_test_server_id
 DISCORD_DAVE_ENCRYPTION=true
-PIPER_MODEL=voices/en_US-lessac-medium.onnx
+TTS_ENGINE=supertonic
+SUPERTONIC_VOICE=M1
+SUPERTONIC_STEPS=5
 FFMPEG_EXECUTABLE=/usr/bin/ffmpeg
 ```
 
@@ -110,6 +123,8 @@ sudo systemctl enable --now discord-tts-bot.service
 sudo systemctl status --no-pager discord-tts-bot.service
 ```
 
+With `TTS_ENGINE=supertonic`, startup waits for the persistent worker to load before the bot connects to Discord. The first startup downloads the model; later starts use the project cache.
+
 If the bot joins voice and the probe finishes but no audio is heard, make sure system FFmpeg is installed and configured:
 
 ```bash
@@ -119,7 +134,7 @@ sed -i 's|^FFMPEG_EXECUTABLE=.*|FFMPEG_EXECUTABLE=/usr/bin/ffmpeg|' /home/jared/
 sudo systemctl restart discord-tts-bot.service
 ```
 
-If `/tts_debug` shows `rtc_region` is set to a specific region, set that Discord voice channel's region override back to Automatic. If `/tts_debug` shows `dave: enabled ... ready=false`, leave `DISCORD_DAVE_ENCRYPTION=false` unless you are explicitly testing Discord voice E2EE.
+If `/tts_debug` shows `rtc_region` is set to a specific region, set that Discord voice channel's region override back to Automatic. If `/tts_debug` shows `dave: enabled ... ready=false`, the bot is connected but will wait for DAVE media encryption before sending playback.
 
 Watch logs:
 
@@ -135,7 +150,35 @@ sudo systemctl restart discord-tts-bot.service
 
 ## TTS Engines
 
-Recommended:
+Recommended Supertonic CPU backend:
+
+```dotenv
+TTS_ENGINE=supertonic
+SUPERTONIC_PYTHON_EXECUTABLE=python
+SUPERTONIC_MODEL=supertonic-3
+SUPERTONIC_VOICE=M1
+SUPERTONIC_STEPS=5
+SUPERTONIC_SPEED=1.05
+SUPERTONIC_LANGUAGE=en
+SUPERTONIC_CACHE_DIR=.cache/supertonic3
+```
+
+`SUPERTONIC_STEPS` accepts 1 through 100; values around 5 through 12 are the practical quality/latency range. `SUPERTONIC_SPEED` accepts 0.7 through 2.0. Optional `SUPERTONIC_INTRA_OP_THREADS` and `SUPERTONIC_INTER_OP_THREADS` values override ONNX Runtime's automatic CPU thread settings. See the [official Supertonic repository](https://github.com/supertone-inc/supertonic) for voices, languages, and model details.
+
+Kokoro backend:
+
+```dotenv
+TTS_ENGINE=kokoro
+KOKORO_MODEL=onnx-community/Kokoro-82M-v1.0-ONNX
+KOKORO_VOICE=af_heart
+KOKORO_DTYPE=q8
+KOKORO_SPEED=1.0
+KOKORO_CACHE_DIR=.cache/kokoro
+```
+
+`KOKORO_DTYPE` supports `fp32`, `fp16`, `q8`, `q4`, and `q4f16`; `q8` is the CPU-oriented default. Available Kokoro voices and samples are listed on the [model card](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX#samples).
+
+Piper fallback:
 
 ```dotenv
 TTS_ENGINE=piper
@@ -143,7 +186,7 @@ PIPER_EXECUTABLE=piper
 PIPER_MODEL=voices/en_US-lessac-medium.onnx
 ```
 
-Lightweight fallback:
+eSpeak fallback:
 
 ```dotenv
 TTS_ENGINE=espeak

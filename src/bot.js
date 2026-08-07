@@ -30,7 +30,7 @@ import {
   playResource,
 } from "./audio.js";
 import { sanitizeMessageText, sanitizeSpeakerHandle } from "./sanitizer.js";
-import { synthesize } from "./tts.js";
+import { closeTts, prepareTts, synthesize } from "./tts.js";
 
 export function createBot(settings) {
   const client = new Client({
@@ -118,11 +118,13 @@ export function createBot(settings) {
   });
 
   async function start() {
+    await prepareTts(settings);
     await client.login(settings.discordToken);
   }
 
   async function stop() {
     await Promise.allSettled([...states.keys()].map((guildId) => closeState(guildId)));
+    await closeTts();
     client.destroy();
   }
 
@@ -840,6 +842,23 @@ async function handleDebug(interaction, settings, states) {
     `mute_members: ${permissions?.has(PermissionFlagsBits.MuteMembers) ?? false}`,
     `ffmpeg: ${settings.ffmpegExecutable}`,
     `tts_engine: ${settings.ttsEngine}`,
+    ...(settings.ttsEngine === "supertonic"
+      ? [
+        `supertonic_model: ${settings.supertonicModel}`,
+        `supertonic_voice: ${settings.supertonicVoice}`,
+        `supertonic_steps: ${settings.supertonicSteps}`,
+        `supertonic_speed: ${settings.supertonicSpeed}`,
+        `supertonic_language: ${settings.supertonicLanguage}`,
+      ]
+      : []),
+    ...(settings.ttsEngine === "kokoro"
+      ? [
+        `kokoro_model: ${settings.kokoroModel}`,
+        `kokoro_voice: ${settings.kokoroVoice}`,
+        `kokoro_dtype: ${settings.kokoroDtype}`,
+        `kokoro_speed: ${settings.kokoroSpeed}`,
+      ]
+      : []),
     `dave: ${describeVoiceEncryption(state.connection)}`,
     "",
     report,

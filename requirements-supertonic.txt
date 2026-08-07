@@ -1,0 +1,2 @@
+# Python dependency for the optional Supertonic backend.
+supertonic==1.3.1
